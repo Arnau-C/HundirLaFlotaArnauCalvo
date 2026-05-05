@@ -1,0 +1,401 @@
+package com.example.hundirlaflotaarnaucalvomartos.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.SoundPool
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.hundirlaflotaarnaucalvomartos.R
+import com.example.hundirlaflotaarnaucalvomartos.model.EstatCella
+import com.example.hundirlaflotaarnaucalvomartos.model.EstatFlota
+import com.example.hundirlaflotaarnaucalvomartos.model.EventJoc
+import com.example.hundirlaflotaarnaucalvomartos.model.FasePartida
+import com.example.hundirlaflotaarnaucalvomartos.model.db.FlotaDatabase
+import com.example.hundirlaflotaarnaucalvomartos.repository.HistorialRepository
+import com.example.hundirlaflotaarnaucalvomartos.repository.PreferenciesRepository
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+class JocViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val baseDades = FlotaDatabase.obtenirBaseDades(application)
+    private val repositori = HistorialRepository(baseDades.partidaDao())
+    private val preferencies = PreferenciesRepository(application)
+
+    val historialPartides = repositori.totesLesPartides
+
+    private val _nomJugador = MutableStateFlow("")
+    val nomJugador: StateFlow<String> = _nomJugador.asStateFlow()
+
+    private var faseAbansDePausar: FasePartida = FasePartida.SELECCIO_MODO
+    private var vaixellsOcultsCpu: MutableList<EstatCella> = mutableListOf()
+
+    private var reproductorMusica: MediaPlayer? = null
+    private var gestorSonsCurts: SoundPool? = null
+    private var idSoTocat: Int = 0
+    private var idSoAigua: Int = 0
+    private var gestorAudio: AudioManager? = null
+
+    private val gestorSensors = application.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val sensorAccelerometre = gestorSensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private var ultimTempsSacsejada: Long = 0
+
+    private val escoltadorSensor = object : SensorEventListener {
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event != null) {
+                val eixX = event.values[0]
+                val eixY = event.values[1]
+                val eixZ = event.values[2]
+                val acceleracio = sqrt((eixX * eixX + eixY * eixY + eixZ * eixZ).toDouble()).toFloat()
+                val forcaG = acceleracio / SensorManager.GRAVITY_EARTH
+
+                if (forcaG > 2.7f) {
+                    val tempsActual = System.currentTimeMillis()
+                    if (tempsActual - ultimTempsSacsejada > 1000) {
+                        ultimTempsSacsejada = tempsActual
+                        reiniciarPartida()
+                    }
+                }
+            }
+        }
+    }
+
+    // Iniciem buit i esperem a que l'usuari triï el mode
+    private val _estat = MutableStateFlow(
+        EstatFlota(
+            graellaRadar = emptyList(),
+            graellaPropia = emptyList(),
+            faseActual = FasePartida.SELECCIO_MODO,
+            tempsSegons = 0,
+            missatgeGuanyador = "",
+            estatXarxa = "Connectant al servidor..."
+        )
+    )
+
+    val estat: StateFlow<EstatFlota> = _estat.asStateFlow()
+
+    init {
+        inicialitzarAudio()
+        iniciarCronometre()
+        activarSensor()
+        comprovarConnexioServidor()
+
+        viewModelScope.launch {
+            preferencies.nomJugadorFlow.collect { nom ->
+                _nomJugador.value = nom
+            }
+        }
+    }
+
+    fun guardarNomJugador(nom: String) {
+        viewModelScope.launch {
+            preferencies.guardarNom(nom)
+        }
+    }
+
+    private fun comprovarConnexioServidor() {
+        viewModelScope.launch {
+            try {
+                val resposta = com.example.hundirlaflotaarnaucalvomartos.model.api.FlotaApi.instancia.obtenirEstatServidor()
+                val estatActual = _estat.value
+                _estat.value = estatActual.copy(
+                    estatXarxa = "Servidor connectat: ${resposta.login} (Repositoris: ${resposta.public_repos})"
+                )
+            } catch (e: Exception) {
+                val estatActual = _estat.value
+                _estat.value = estatActual.copy(
+                    estatXarxa = "Mode Offline activat: No hi ha connexió a internet"
+                )
+            }
+        }
+    }
+
+    private fun inicialitzarAudio() {
+        reproductorMusica = MediaPlayer.create(getApplication(), R.raw.musica_fons)
+        reproductorMusica?.isLooping = true
+        val atributsAudio = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_GAME)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        gestorSonsCurts = SoundPool.Builder()
+            .setMaxStreams(4)
+            .setAudioAttributes(atributsAudio)
+            .build()
+        gestorSonsCurts?.let { gestor ->
+            idSoTocat = gestor.load(getApplication(), R.raw.so_tocat, 1)
+            idSoAigua = gestor.load(getApplication(), R.raw.so_aigua, 1)
+        }
+        gestorAudio = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(atributsAudio)
+                .build()
+            gestorAudio?.requestAudioFocus(focusRequest)
+        } else {
+            @Suppress("DEPRECATION")
+            gestorAudio?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun ferVibrar(duradaMillis: Long) {
+        val vibrador = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val gestorVibracio = getApplication<Application>().getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+            gestorVibracio.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getApplication<Application>().getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrador.vibrate(VibrationEffect.createOneShot(duradaMillis, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrador.vibrate(duradaMillis)
+        }
+    }
+
+    fun processarEvent(event: EventJoc) {
+        when (event) {
+            is EventJoc.SeleccionarModo -> configurarModo(event.costat, event.vaixells, event.iaAvançada)
+            is EventJoc.DispararRadar -> gestionarTretRadar(event.index)
+            is EventJoc.PosarVaixell -> collocarVaixell(event.index)
+            is EventJoc.IniciarPartida -> iniciarSiValid()
+            is EventJoc.PausarPartida -> {
+                if (_estat.value.faseActual != FasePartida.PAUSAT && _estat.value.faseActual != FasePartida.HISTORIAL) {
+                    faseAbansDePausar = _estat.value.faseActual
+                    canviarPausa(FasePartida.PAUSAT)
+                }
+            }
+            is EventJoc.ReprendrePartida -> canviarPausa(faseAbansDePausar)
+            is EventJoc.SacsejarDispositiu -> reiniciarPartida()
+            is EventJoc.VeureHistorial -> canviarPausa(FasePartida.HISTORIAL)
+            is EventJoc.TancarHistorial -> reiniciarPartida()
+        }
+    }
+
+    // Aquesta funció genera el tauler en funció del que triï el jugador
+    private fun configurarModo(costat: Int, vaixells: Int, iaAvançada: Boolean) {
+        val totalCaselles = costat * costat
+        val llistaBuida = List(totalCaselles) { EstatCella.AIGUA }
+
+        val estatActual = _estat.value
+        _estat.value = estatActual.copy(
+            midaCostat = costat,
+            vaixellsTotals = vaixells,
+            iaAvançada = iaAvançada,
+            graellaRadar = llistaBuida,
+            graellaPropia = llistaBuida,
+            faseActual = FasePartida.PREPARACIO,
+            tempsSegons = 0,
+            missatgeGuanyador = ""
+        )
+        generarVaixellsCpu(totalCaselles, vaixells)
+    }
+
+    private fun iniciarSiValid() {
+        val estatActual = _estat.value
+        val vaixellsActuals = estatActual.graellaPropia.count { it == EstatCella.VAIXELL }
+
+        if (vaixellsActuals == estatActual.vaixellsTotals) {
+            // Tot correcte, amaguem missatges i comencem
+            _estat.value = estatActual.copy(missatgeGuanyador = "")
+            canviarPausa(FasePartida.TORN_JUGADOR)
+        } else {
+            // Llança l'error si falten vaixells
+            _estat.value = estatActual.copy(
+                missatgeGuanyador = "ERROR: Has de col·locar els ${estatActual.vaixellsTotals} vaixells!"
+            )
+        }
+    }
+
+    private fun activarSensor() {
+        sensorAccelerometre?.let { sensor ->
+            gestorSensors.registerListener(escoltadorSensor, sensor, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+
+    private fun desactivarSensor() {
+        gestorSensors.unregisterListener(escoltadorSensor)
+    }
+
+    private fun generarVaixellsCpu(totalCaselles: Int, totalVaixells: Int) {
+        vaixellsOcultsCpu = MutableList(totalCaselles) { EstatCella.AIGUA }
+        var vaixellsCollocats = 0
+
+        while (vaixellsCollocats < totalVaixells) {
+            val posicioAleatoria = Random.nextInt(0, totalCaselles)
+            if (vaixellsOcultsCpu[posicioAleatoria] == EstatCella.AIGUA) {
+                vaixellsOcultsCpu[posicioAleatoria] = EstatCella.VAIXELL
+                vaixellsCollocats++
+            }
+        }
+    }
+
+    private fun iniciarCronometre() {
+        viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                val estatActual = _estat.value
+                if (estatActual.faseActual == FasePartida.TORN_JUGADOR || estatActual.faseActual == FasePartida.TORN_CPU) {
+                    val nouTemps = estatActual.tempsSegons + 1
+                    _estat.value = estatActual.copy(tempsSegons = nouTemps)
+                }
+            }
+        }
+    }
+
+    private fun gestionarTretRadar(index: Int) {
+        val estatActual = _estat.value
+        if (estatActual.faseActual == FasePartida.TORN_JUGADOR) {
+            val graellaModificable = estatActual.graellaRadar.toMutableList()
+            if (graellaModificable[index] != EstatCella.AIGUA) return
+
+            if (vaixellsOcultsCpu[index] == EstatCella.VAIXELL) {
+                graellaModificable[index] = EstatCella.TOCAT
+                vaixellsOcultsCpu[index] = EstatCella.TOCAT
+                gestorSonsCurts?.play(idSoTocat, 1f, 1f, 0, 0, 1f)
+                ferVibrar(100)
+            } else {
+                graellaModificable[index] = EstatCella.AIGUA_DISPARADA
+                gestorSonsCurts?.play(idSoAigua, 1f, 1f, 0, 0, 1f)
+            }
+
+            val quedenVaixellsEnemics = vaixellsOcultsCpu.any { it == EstatCella.VAIXELL }
+
+            if (!quedenVaixellsEnemics) {
+                ferVibrar(500)
+                _estat.value = estatActual.copy(
+                    graellaRadar = graellaModificable.toList(),
+                    faseActual = FasePartida.FINALITZADA,
+                    missatgeGuanyador = "VICTORIA Has enfonsat la flota"
+                )
+                viewModelScope.launch {
+                    repositori.afegirPartida(estatActual.tempsSegons, System.currentTimeMillis(), "Victoria", nom = _nomJugador.value)
+                }
+            } else {
+                _estat.value = estatActual.copy(
+                    graellaRadar = graellaModificable.toList(),
+                    faseActual = FasePartida.TORN_CPU
+                )
+                executarTornCpu()
+            }
+        }
+    }
+
+    private fun executarTornCpu() {
+        viewModelScope.launch {
+            delay(1000)
+            val estatActual = _estat.value
+            val graellaModificable = estatActual.graellaPropia.toMutableList()
+
+            val totalCaselles = estatActual.midaCostat * estatActual.midaCostat
+            var indexObjectiu = Random.nextInt(0, totalCaselles)
+
+            // Si la IA és avançada, aquí hi anirà la lògica de memòria.
+            // De moment, assegurem-nos que com a mínim no dispari fora dels límits nous
+            while (graellaModificable[indexObjectiu] == EstatCella.TOCAT || graellaModificable[indexObjectiu] == EstatCella.AIGUA_DISPARADA) {
+                indexObjectiu = Random.nextInt(0, totalCaselles)
+            }
+
+            if (graellaModificable[indexObjectiu] == EstatCella.VAIXELL) {
+                graellaModificable[indexObjectiu] = EstatCella.TOCAT
+                gestorSonsCurts?.play(idSoTocat, 1f, 1f, 0, 0, 1f)
+                ferVibrar(300)
+            } else {
+                graellaModificable[indexObjectiu] = EstatCella.AIGUA_DISPARADA
+                gestorSonsCurts?.play(idSoAigua, 1f, 1f, 0, 0, 1f)
+            }
+
+            val quedenVaixellsJugador = graellaModificable.any { it == EstatCella.VAIXELL }
+
+            if (!quedenVaixellsJugador) {
+                ferVibrar(1000)
+                _estat.value = estatActual.copy(
+                    graellaPropia = graellaModificable.toList(),
+                    faseActual = FasePartida.FINALITZADA,
+                    missatgeGuanyador = "DERROTA La CPU t ha guanyat"
+                )
+                repositori.afegirPartida(estatActual.tempsSegons, System.currentTimeMillis(), "Derrota", nom = _nomJugador.value)
+            } else {
+                _estat.value = estatActual.copy(
+                    graellaPropia = graellaModificable.toList(),
+                    faseActual = FasePartida.TORN_JUGADOR
+                )
+            }
+        }
+    }
+
+    private fun collocarVaixell(index: Int) {
+        val estatActual = _estat.value
+        if (estatActual.faseActual == FasePartida.PREPARACIO) {
+            val graellaModificable = estatActual.graellaPropia.toMutableList()
+            val vaixellsActuals = graellaModificable.count { it == EstatCella.VAIXELL }
+
+            // Permet desfer: Si toques un vaixell, el treus
+            if (graellaModificable[index] == EstatCella.VAIXELL) {
+                graellaModificable[index] = EstatCella.AIGUA
+                _estat.value = estatActual.copy(graellaPropia = graellaModificable.toList(), missatgeGuanyador = "")
+            }
+            // Permet col·locar: Només si és aigua i encara no hem arribat al límit
+            else if (graellaModificable[index] == EstatCella.AIGUA && vaixellsActuals < estatActual.vaixellsTotals) {
+                graellaModificable[index] = EstatCella.VAIXELL
+                _estat.value = estatActual.copy(graellaPropia = graellaModificable.toList(), missatgeGuanyador = "")
+            }
+        }
+    }
+
+    private fun canviarPausa(novaFase: FasePartida) {
+        val estatActual = _estat.value
+        _estat.value = estatActual.copy(faseActual = novaFase)
+
+        if (novaFase == FasePartida.PAUSAT) {
+            if (reproductorMusica?.isPlaying == true) {
+                reproductorMusica?.pause()
+            }
+            desactivarSensor()
+        } else if (novaFase != FasePartida.HISTORIAL) {
+            if (reproductorMusica?.isPlaying == false) {
+                reproductorMusica?.start()
+            }
+            activarSensor()
+        }
+    }
+
+    private fun reiniciarPartida() {
+        val estatActual = _estat.value
+        // En lloc de saltar a la preparació, tornem al menú de selecció de mode!
+        _estat.value = estatActual.copy(
+            graellaRadar = emptyList(),
+            graellaPropia = emptyList(),
+            faseActual = FasePartida.SELECCIO_MODO,
+            tempsSegons = 0,
+            missatgeGuanyador = ""
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        reproductorMusica?.release()
+        reproductorMusica = null
+        gestorSonsCurts?.release()
+        gestorSonsCurts = null
+        desactivarSensor()
+    }
+}
