@@ -32,6 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// Component principal que gestiona la navegació entre les diferents pantalles del joc
 @Composable
 fun PantallaJoc(viewModel: JocViewModel) {
     val estat by viewModel.estat.collectAsState()
@@ -42,6 +43,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
 
+    // Detectem quan l'aplicació passa a segon pla per pausar la partida automàticament
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
@@ -54,6 +56,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
         }
     }
 
+    // Si no hi ha cap nom guardat, mostrem el tutorial d'inici
     LaunchedEffect(nomJugador) {
         mostrarTutorial = nomJugador.isEmpty()
     }
@@ -81,12 +84,13 @@ fun PantallaJoc(viewModel: JocViewModel) {
                     modifier = Modifier.fillMaxSize().padding(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Cabçalera d'estat
+                    // Cabçalera amb l'estat de la xarxa i el nom del capità
                     Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(text = estat.estatXarxa, fontSize = 10.sp, color = if (estat.estatXarxa.contains("Offline")) Color.Red else Color(0xFF006400))
                         Text(text = "Capità: $nomJugador", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
 
+                    // Graella superior: Radar per atacar l'enemic
                     Text(text = "Radar (Enemic)", modifier = Modifier.padding(vertical = 2.dp), fontSize = 14.sp)
                     TaulerGraella(
                         celdas = estat.graellaRadar,
@@ -95,6 +99,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
                         alFerClic = { viewModel.processarEvent(EventJoc.DispararRadar(it)) }
                     )
 
+                    // Graella inferior: Flota pròpia de l'usuari
                     Text(text = "La meva flota (${estat.graellaPropia.count { it == EstatCella.VAIXELL }}/${estat.vaixellsTotals})", modifier = Modifier.padding(vertical = 2.dp), fontSize = 14.sp)
                     TaulerGraella(
                         celdas = estat.graellaPropia,
@@ -103,7 +108,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
                         alFerClic = { viewModel.processarEvent(EventJoc.PosarVaixell(it)) }
                     )
 
-                    // Missatges d'error o victòria
+                    // Zona de missatges de sistema (errors o victòria/derrota)
                     if (estat.missatgeGuanyador.isNotEmpty()) {
                         Text(
                             text = estat.missatgeGuanyador,
@@ -114,6 +119,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
                         )
                     }
 
+                    // Botó per compartir el resultat a les xarxes socials
                     if (estat.faseActual == FasePartida.FINALITZADA) {
                         Button(
                             onClick = {
@@ -129,6 +135,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
                         ) { Text("Compartir", color = Color.White) }
                     }
 
+                    // Botons d'acció principals (Començar, Reiniciar i Historial)
                     Row(modifier = Modifier.padding(top = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Button(
                             onClick = {
@@ -147,6 +154,7 @@ fun PantallaJoc(viewModel: JocViewModel) {
     }
 }
 
+// Pantalla on l'usuari tria la dificultat i la mida del tauler
 @Composable
 fun PantallaSeleccioModo(onModoSeleccionat: (Int, Int, Boolean) -> Unit) {
     Column(
@@ -169,6 +177,7 @@ fun PantallaSeleccioModo(onModoSeleccionat: (Int, Int, Boolean) -> Unit) {
     }
 }
 
+// Botó personalitzat per als modes de joc
 @Composable
 fun BotoModo(titol: String, desc: String, color: Color, onClick: () -> Unit) {
     Button(
@@ -184,9 +193,7 @@ fun BotoModo(titol: String, desc: String, color: Color, onClick: () -> Unit) {
     }
 }
 
-
-
-// NOVA PANTALLA: Tutorial d'Inici Multi-Pas
+// Pantalla explicativa que es mostra la primera vegada que s'obre l'app
 @Composable
 fun PantallaTutorial(alFinalitzar: (String) -> Unit) {
     var pasActual by remember { mutableIntStateOf(1) }
@@ -209,7 +216,7 @@ fun PantallaTutorial(alFinalitzar: (String) -> Unit) {
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Contigut depenent de la pàgina del tutorial
+                // Contingut depenent de la pàgina del tutorial
                 when (pasActual) {
                     1 -> {
                         Text(text = "🚢 BENVINGUT AL JOC 🚢", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 16.dp))
@@ -270,6 +277,7 @@ fun PantallaTutorial(alFinalitzar: (String) -> Unit) {
     }
 }
 
+// Pantalla que mostra la llista de partides anteriors guardades a Room
 @Composable
 fun PantallaHistorial(historial: List<PartidaEntitat>, alTornar: () -> Unit) {
     val formatadorData = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
@@ -303,6 +311,7 @@ fun PantallaHistorial(historial: List<PartidaEntitat>, alTornar: () -> Unit) {
     }
 }
 
+// Pantalla que es mostra quan el joc està en pausa
 @Composable
 fun PantallaPausa(alReprendre: () -> Unit) {
     Column(
@@ -315,6 +324,7 @@ fun PantallaPausa(alReprendre: () -> Unit) {
     }
 }
 
+// Component que dibuixa una graella de cel·les (tauler)
 @Composable
 fun TaulerGraella(celdas: List<EstatCella>, mida: Int, modifier: Modifier = Modifier, alFerClic: (Int) -> Unit) {
     if (celdas.isEmpty()) return
@@ -330,6 +340,7 @@ fun TaulerGraella(celdas: List<EstatCella>, mida: Int, modifier: Modifier = Modi
     }
 }
 
+// Component que dibuixa una cel·la individual amb un color segons el seu estat
 @Composable
 fun CellaJoc(estat: EstatCella, alFerClic: () -> Unit) {
     val colorObjectiu = when (estat) {

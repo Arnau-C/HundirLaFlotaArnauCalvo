@@ -33,15 +33,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.sqrt
 import kotlin.random.Random
 
+// Classe que gestiona tota la logica de negoci del joc i manté l'estat de la UI
 class JocViewModel(application: Application) : AndroidViewModel(application) {
 
     private val baseDades = FlotaDatabase.obtenirBaseDades(application)
     private val repositori = HistorialRepository(baseDades.partidaDao())
     private val preferencies = PreferenciesRepository(application)
 
+    // Flow que emet la llista de partides guardades a la base de dades
     val historialPartides = repositori.totesLesPartides
 
     private val _nomJugador = MutableStateFlow("")
+    // Nom del jugador obtingut de les preferencies
     val nomJugador: StateFlow<String> = _nomJugador.asStateFlow()
 
     private var faseAbansDePausar: FasePartida = FasePartida.SELECCIO_MODO
@@ -51,16 +54,19 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
     private var ultimImpacteIndex: Int? = null
     private var direccionsPerProvar = mutableListOf<Int>()
 
+    // Objectes per gestionar la música i els efectes de so
     private var reproductorMusica: MediaPlayer? = null
     private var gestorSonsCurts: SoundPool? = null
     private var idSoTocat: Int = 0
     private var idSoAigua: Int = 0
     private var gestorAudio: AudioManager? = null
 
+    // Configuració dels sensors per detectar el moviment del dispositiu
     private val gestorSensors = application.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val sensorAccelerometre = gestorSensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private var ultimTempsSacsejada: Long = 0
 
+    // Escoltador que detecta quan l'usuari sacseja el mòbil per reiniciar la partida
     private val escoltadorSensor = object : SensorEventListener {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         override fun onSensorChanged(event: SensorEvent?) {
@@ -82,7 +88,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Iniciem buit i esperem a que l'usuari triï el mode
+    // Iniciem buit i esperem que l'usuari triï el mode
     private val _estat = MutableStateFlow(
         EstatFlota(
             graellaRadar = emptyList(),
@@ -94,6 +100,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
 
+    // Estat públic que la vista observa per redibuixar-se
     val estat: StateFlow<EstatFlota> = _estat.asStateFlow()
 
     init {
@@ -102,6 +109,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         activarSensor()
         comprovarConnexioServidor()
 
+        // Carreguem el nom del jugador des de DataStore en iniciar
         viewModelScope.launch {
             preferencies.nomJugadorFlow.collect { nom ->
                 _nomJugador.value = nom
@@ -109,12 +117,14 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Guarda el nom del capità de forma persistent
     fun guardarNomJugador(nom: String) {
         viewModelScope.launch {
             preferencies.guardarNom(nom)
         }
     }
 
+    // Verifica si hi ha internet consultant una API externa
     private fun comprovarConnexioServidor() {
         viewModelScope.launch {
             try {
@@ -132,6 +142,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Prepara el MediaPlayer i el SoundPool per als sons del joc
     private fun inicialitzarAudio() {
         reproductorMusica = MediaPlayer.create(getApplication(), R.raw.musica_fons)
         reproductorMusica?.isLooping = true
@@ -159,6 +170,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Activa la vibració del dispositiu durant un temps determinat
     private fun ferVibrar(duradaMillis: Long) {
         val vibrador = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val gestorVibracio = getApplication<Application>().getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -175,6 +187,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Punt d'entrada únic per a totes les interaccions de l'usuari
     fun processarEvent(event: EventJoc) {
         when (event) {
             is EventJoc.SeleccionarModo -> configurarModo(event.costat, event.vaixells, event.iaAvançada)
@@ -213,6 +226,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         generarVaixellsCpu(totalCaselles, vaixells)
     }
 
+    // Comprova que l'usuari hagi posat tots els vaixells abans de començar
     private fun iniciarSiValid() {
         val estatActual = _estat.value
         val vaixellsActuals = estatActual.graellaPropia.count { it == EstatCella.VAIXELL }
@@ -229,16 +243,19 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Activa el sensor d'acceleració per detectar sacsejades
     private fun activarSensor() {
         sensorAccelerometre?.let { sensor ->
             gestorSensors.registerListener(escoltadorSensor, sensor, SensorManager.SENSOR_DELAY_UI)
         }
     }
 
+    // Desactiva els sensors per estalviar bateria
     private fun desactivarSensor() {
         gestorSensors.unregisterListener(escoltadorSensor)
     }
 
+    // Distribueix aleatòriament els vaixells de l'enemic (CPU)
     private fun generarVaixellsCpu(totalCaselles: Int, totalVaixells: Int) {
         vaixellsOcultsCpu = MutableList(totalCaselles) { EstatCella.AIGUA }
         var vaixellsCollocats = 0
@@ -252,6 +269,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Fil que incrementa el comptador de temps cada segon si la partida està activa
     private fun iniciarCronometre() {
         viewModelScope.launch {
             while (true) {
@@ -265,6 +283,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Resol el tret del jugador sobre el radar enemic
     private fun gestionarTretRadar(index: Int) {
         val estatActual = _estat.value
         if (estatActual.faseActual == FasePartida.TORN_JUGADOR) {
@@ -288,10 +307,10 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
                 _estat.value = estatActual.copy(
                     graellaRadar = graellaModificable.toList(),
                     faseActual = FasePartida.FINALITZADA,
-                    missatgeGuanyador = "VICTORIA Has enfonsat la flota"
+                    missatgeGuanyador = "VICTÒRIA! Has enfonsat la flota"
                 )
                 viewModelScope.launch {
-                    repositori.afegirPartida(estatActual.tempsSegons, System.currentTimeMillis(), "Victoria", nom = _nomJugador.value)
+                    repositori.afegirPartida(estatActual.tempsSegons, System.currentTimeMillis(), "Victòria", nom = _nomJugador.value)
                 }
             } else {
                 _estat.value = estatActual.copy(
@@ -303,6 +322,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Gestiona la IA de l'enemic segons el mode de dificultat seleccionat
     private fun executarTornCpu() {
         viewModelScope.launch {
             delay(1000)
@@ -369,7 +389,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
                 _estat.value = estatActual.copy(
                     graellaPropia = graellaModificable.toList(),
                     faseActual = FasePartida.FINALITZADA,
-                    missatgeGuanyador = "DERROTA La CPU t ha guanyat"
+                    missatgeGuanyador = "DERROTA! La CPU t'ha guanyat"
                 )
                 repositori.afegirPartida(estatActual.tempsSegons, System.currentTimeMillis(), "Derrota", nom = _nomJugador.value)
             } else {
@@ -390,6 +410,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         return idx
     }
 
+    // Permet posar o treure un vaixell de la graella pròpia durant la preparació
     private fun collocarVaixell(index: Int) {
         val estatActual = _estat.value
         if (estatActual.faseActual == FasePartida.PREPARACIO) {
@@ -409,6 +430,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Gestiona el canvi d'estat i atura o reprèn la música i els sensors
     private fun canviarPausa(novaFase: FasePartida) {
         val estatActual = _estat.value
         _estat.value = estatActual.copy(faseActual = novaFase)
@@ -426,6 +448,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Reseteja tots els valors per tornar a triar el mode de joc
     private fun reiniciarPartida() {
         val estatActual = _estat.value
         // En lloc de saltar a la preparació, tornem al menú de selecció de mode!
@@ -440,6 +463,7 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
         direccionsPerProvar.clear()
     }
 
+    // Alliberem els recursos en tancar el ViewModel per evitar fuites de memòria
     override fun onCleared() {
         super.onCleared()
         reproductorMusica?.release()
