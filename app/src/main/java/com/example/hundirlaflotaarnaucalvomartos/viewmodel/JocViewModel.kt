@@ -47,6 +47,10 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
     private var faseAbansDePausar: FasePartida = FasePartida.SELECCIO_MODO
     private var vaixellsOcultsCpu: MutableList<EstatCella> = mutableListOf()
 
+    // Memòria de la IA per al mode avançat
+    private var ultimImpacteIndex: Int? = null
+    private var direccionsPerProvar = mutableListOf<Int>()
+
     private var reproductorMusica: MediaPlayer? = null
     private var gestorSonsCurts: SoundPool? = null
     private var idSoTocat: Int = 0
@@ -304,25 +308,60 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
             delay(1000)
             val estatActual = _estat.value
             val graellaModificable = estatActual.graellaPropia.toMutableList()
+            val costat = estatActual.midaCostat
+            val totalCaselles = costat * costat
 
-            val totalCaselles = estatActual.midaCostat * estatActual.midaCostat
-            var indexObjectiu = Random.nextInt(0, totalCaselles)
+            var indexObjectiu: Int
 
-            // Si la IA és avançada, aquí hi anirà la lògica de memòria.
-            // De moment, assegurem-nos que com a mínim no dispari fora dels límits nous
-            while (graellaModificable[indexObjectiu] == EstatCella.TOCAT || graellaModificable[indexObjectiu] == EstatCella.AIGUA_DISPARADA) {
-                indexObjectiu = Random.nextInt(0, totalCaselles)
+            // LÒGICA DE SELECCIÓ D'OBJECTIU
+            if (estatActual.iaAvançada && ultimImpacteIndex != null) {
+                // Si tenim un impacte recent, intentem disparar al voltant
+                if (direccionsPerProvar.isEmpty()) {
+                    // Generem les 4 direccions possibles (Dalt, Baix, Esquerra, Dreta)
+                    val idx = ultimImpacteIndex!!
+                    val veins = mutableListOf<Int>()
+                    if (idx >= costat) veins.add(idx - costat) // Dalt
+                    if (idx < totalCaselles - costat) veins.add(idx + costat) // Baix
+                    if (idx % costat > 0) veins.add(idx - 1) // Esquerra
+                    if (idx % costat < costat - 1) veins.add(idx + 1) // Dreta
+
+                    // Només afegim els veïns que no hagin estat disparats encara
+                    direccionsPerProvar.addAll(veins.filter {
+                        graellaModificable[it] == EstatCella.AIGUA || graellaModificable[it] == EstatCella.VAIXELL
+                    })
+                }
+
+                if (direccionsPerProvar.isNotEmpty()) {
+                    indexObjectiu = direccionsPerProvar.removeAt(0)
+                } else {
+                    // Si no queden direccions vàlides, tornem al mode aleatori
+                    ultimImpacteIndex = null
+                    indexObjectiu = generarDisparAleatori(graellaModificable, totalCaselles)
+                }
+            } else {
+                // Mode Fàcil o sense impactes recents
+                indexObjectiu = generarDisparAleatori(graellaModificable, totalCaselles)
             }
 
+            // EXECUTAR EL DISPAR
             if (graellaModificable[indexObjectiu] == EstatCella.VAIXELL) {
                 graellaModificable[indexObjectiu] = EstatCella.TOCAT
                 gestorSonsCurts?.play(idSoTocat, 1f, 1f, 0, 0, 1f)
                 ferVibrar(300)
+
+                // Si és IA Avançada, guardem l'impacte per "perseguir-lo" al següent torn
+                if (estatActual.iaAvançada) {
+                    ultimImpacteIndex = indexObjectiu
+                    direccionsPerProvar.clear() // Netegem per recalcular veïns des del nou punt
+                }
             } else {
                 graellaModificable[indexObjectiu] = EstatCella.AIGUA_DISPARADA
                 gestorSonsCurts?.play(idSoAigua, 1f, 1f, 0, 0, 1f)
+
+                // Si hem fallat en mode persecució, el següent torn provarem la següent direcció de la llista
             }
 
+            // COMPROVAR FINAL DE PARTIDA
             val quedenVaixellsJugador = graellaModificable.any { it == EstatCella.VAIXELL }
 
             if (!quedenVaixellsJugador) {
@@ -340,6 +379,15 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    // Funció auxiliar per no repetir codi
+    private fun generarDisparAleatori(graella: List<EstatCella>, total: Int): Int {
+        var idx = Random.nextInt(0, total)
+        while (graella[idx] == EstatCella.TOCAT || graella[idx] == EstatCella.AIGUA_DISPARADA) {
+            idx = Random.nextInt(0, total)
+        }
+        return idx
     }
 
     private fun collocarVaixell(index: Int) {
@@ -388,6 +436,8 @@ class JocViewModel(application: Application) : AndroidViewModel(application) {
             tempsSegons = 0,
             missatgeGuanyador = ""
         )
+        ultimImpacteIndex = null
+        direccionsPerProvar.clear()
     }
 
     override fun onCleared() {
